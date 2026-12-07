@@ -4,9 +4,9 @@
 #
 # Runs one of three security pipelines, each in its own purpose-built Docker
 # image (built from a distinct target in ci/docker/Dockerfile):
-#   sast              -> mip-toolbox:sast
-#   sca               -> mip-toolbox:sca
-#   container-scan    -> mip-toolbox:container-scan
+#   sast              -> security-pipelines:sast
+#   sca               -> security-pipelines:sca
+#   container-scan    -> security-pipelines:container-scan
 #
 # Each command is a single `docker run --rm` scoped to one project directory.
 # Nothing to clean up, nothing shared between runs. Images build automatically
@@ -23,15 +23,15 @@
 # EXAMPLES
 #   ./toolbox.sh sast ./test-golang
 #   ./toolbox.sh sca ./test-maven maven
-#   ./toolbox.sh container-scan platform-backend:local sast ./test-maven
-#   ./toolbox.sh container-scan platform-backend:local sca
+#   ./toolbox.sh container-scan my-app:local sast ./test-maven
+#   ./toolbox.sh container-scan my-app:local sca
 ###############################################################################
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DOCKERFILE="${REPO_ROOT}/ci/docker/Dockerfile"
 ENV_DIR="${REPO_ROOT}/ci/docker/env"
-IMAGE_PREFIX="mip-toolbox"
+IMAGE_PREFIX="security-pipelines"
 
 # ci/setup-tools.sh pins x86-64 Linux release assets, so the toolbox images are
 # always built and run as linux/amd64. On arm64 hosts (Apple Silicon) this runs
@@ -80,8 +80,8 @@ Usage:
 Examples:
   ./toolbox.sh sast ./test-golang
   ./toolbox.sh sca ./test-maven maven
-  ./toolbox.sh container-scan platform-backend:local sast ./test-maven
-  ./toolbox.sh container-scan platform-backend:local sca
+  ./toolbox.sh container-scan my-app:local sast ./test-maven
+  ./toolbox.sh container-scan my-app:local sca
 EOF
   exit 1
 }

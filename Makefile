@@ -51,4 +51,4 @@ endif
 
 clean: ## Remove local SARIF outputs and toolbox images
 	rm -f *.sarif */*.sarif
-	docker image rm -f mip-toolbox:sast mip-toolbox:sca mip-toolbox:container-scan 2>/dev/null || true
+	docker image rm -f security-pipelines:sast security-pipelines:sca security-pipelines:container-scan 2>/dev/null || true
