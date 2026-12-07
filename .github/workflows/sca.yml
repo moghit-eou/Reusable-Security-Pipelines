@@ -1,0 +1,290 @@
+name: Software Composition Analysis (SCA)
+
+on:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 2 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  # ===== Test case: Maven ==================================================
+  sca-maven:
+    name: SCA (test-maven, maven)
+    runs-on: ubuntu-latest
+    env:
+      # --- what to scan ---
+      PROJECT: ./test-maven
+      ECOSYSTEM: maven
+
+      # --- gate thresholds (CVSS) ---
+      GATE_FAIL_THRESHOLD: "8.0"
+      GATE_WARN_THRESHOLD: "5.0"
+
+      # --- suppressions ---
+      TRIVY_IGNOREFILE: ${{ github.workspace }}/ci/suppress_trivy.yaml
+      OSV_IGNOREFILE: ${{ github.workspace }}/ci/suppress_osv_scanner.toml
+
+      # --- outputs, relative to PROJECT ---
+      SBOM_PATH: target/bom.json
+      TRIVY_SARIF_OUTPUT: sca-trivy.sarif
+      OSV_SARIF_OUTPUT: sca-osv-scanner.sarif
+      SCA_MERGED_SARIF_OUTPUT: sca-merged.sarif
+
+      # --- must be unique per job ---
+      SARIF_CATEGORY: sca-test-maven
+      ARTIFACT_NAME: sca-report-test-maven
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # renovate: datasource=python-version depName=python
+          python-version: '3.15.1'
+
+      - name: Cache Maven packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository # ~/.m2 is too broad and can corrupt the cache
+          key: ${{ runner.os }}-m2-v1-${{ hashFiles(format('{0}/**/pom.xml', env.PROJECT)) }}
+          restore-keys: ${{ runner.os }}-m2-v1-
+
+      # cd into PROJECT: setup-tools.sh writes the SBOM to the current directory.
+      - name: Install scanners and generate SBOM
+        working-directory: ${{ env.PROJECT }}
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/setup-tools.sh" \
+            --install-tool trivy,osv-scanner \
+            --sbom-ecosystem "$ECOSYSTEM" \
+
+      - name: Run SCA scan
+        working-directory: ${{ env.PROJECT }}
+        run: python3 "$GITHUB_WORKSPACE/ci/sca_scan.py"
+
+      # Gated on the SARIF existing, not on the scan passing: a failed gate is
+      # exactly when the findings need publishing.
+      - name: Upload SARIF to GitHub Security tab
+        if: ${{ !cancelled() && hashFiles(format('{0}/{1}', env.PROJECT, env.SCA_MERGED_SARIF_OUTPUT)) != '' }}
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.31.2
+        with:
+          sarif_file: ${{ env.PROJECT }}/${{ env.SCA_MERGED_SARIF_OUTPUT }}
+          category: ${{ env.SARIF_CATEGORY }}
+
+      - name: Upload SARIF artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.PROJECT }}/*.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+  # ===== Test case: generic (any language, no package manager) =============
+  sca-generic:
+    name: SCA (test-python, generic)
+    runs-on: ubuntu-latest
+    env:
+      # --- what to scan ---
+      PROJECT: ./test-python
+      ECOSYSTEM: generic
+
+      # --- gate thresholds (CVSS) ---
+      GATE_FAIL_THRESHOLD: "9.5"
+      GATE_WARN_THRESHOLD: "5.0"
+
+      # --- suppressions ---
+      TRIVY_IGNOREFILE: ${{ github.workspace }}/ci/suppress_trivy.yaml
+      OSV_IGNOREFILE: ${{ github.workspace }}/ci/suppress_osv_scanner.toml
+
+      # --- outputs, relative to PROJECT ---
+      SBOM_PATH: target/bom.json
+      TRIVY_SARIF_OUTPUT: sca-trivy.sarif
+      OSV_SARIF_OUTPUT: sca-osv-scanner.sarif
+      SCA_MERGED_SARIF_OUTPUT: sca-merged.sarif
+
+      # --- must be unique per job ---
+      SARIF_CATEGORY: sca-test-python
+      ARTIFACT_NAME: sca-report-test-python
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # renovate: datasource=python-version depName=python
+          python-version: '3.15.1'
+
+      # No dependency cache: `generic` is a Trivy filesystem scan, nothing is resolved.
+      - name: Install scanners and generate SBOM
+        working-directory: ${{ env.PROJECT }}
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/setup-tools.sh" \
+            --install-tool trivy,osv-scanner \
+            --sbom-ecosystem "$ECOSYSTEM" \
+
+      - name: Run SCA scan
+        working-directory: ${{ env.PROJECT }}
+        run: python3 "$GITHUB_WORKSPACE/ci/sca_scan.py"
+
+      - name: Upload SARIF to GitHub Security tab
+        if: ${{ !cancelled() && hashFiles(format('{0}/{1}', env.PROJECT, env.SCA_MERGED_SARIF_OUTPUT)) != '' }}
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.31.2
+        with:
+          sarif_file: ${{ env.PROJECT }}/${{ env.SCA_MERGED_SARIF_OUTPUT }}
+          category: ${{ env.SARIF_CATEGORY }}
+
+      - name: Upload SARIF artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.PROJECT }}/*.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+  # ===== Test case: npm ====================================================
+  sca-npm:
+    name: SCA (test-npm, npm)
+    runs-on: ubuntu-latest
+    env:
+      # --- what to scan ---
+      PROJECT: ./test-npm
+      ECOSYSTEM: npm
+
+      # --- gate thresholds (CVSS) ---
+      GATE_FAIL_THRESHOLD: "9.5"
+      GATE_WARN_THRESHOLD: "5.0"
+
+      # --- suppressions ---
+      TRIVY_IGNOREFILE: ${{ github.workspace }}/ci/suppress_trivy.yaml
+      OSV_IGNOREFILE: ${{ github.workspace }}/ci/suppress_osv_scanner.toml
+
+      # --- outputs, relative to PROJECT ---
+      SBOM_PATH: target/bom.json
+      TRIVY_SARIF_OUTPUT: sca-trivy.sarif
+      OSV_SARIF_OUTPUT: sca-osv-scanner.sarif
+      SCA_MERGED_SARIF_OUTPUT: sca-merged.sarif
+
+      # --- must be unique per job ---
+      SARIF_CATEGORY: sca-test-npm
+      ARTIFACT_NAME: sca-report-test-npm
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # renovate: datasource=python-version depName=python
+          python-version: '3.15.1'
+
+      - name: Cache npm packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-v1-${{ hashFiles(format('{0}/**/package-lock.json', env.PROJECT)) }}
+          restore-keys: ${{ runner.os }}-npm-v1-
+
+      - name: Install scanners and generate SBOM
+        working-directory: ${{ env.PROJECT }}
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/setup-tools.sh" \
+            --install-tool trivy,osv-scanner \
+            --sbom-ecosystem "$ECOSYSTEM" \
+
+      - name: Run SCA scan
+        working-directory: ${{ env.PROJECT }}
+        run: python3 "$GITHUB_WORKSPACE/ci/sca_scan.py"
+
+      - name: Upload SARIF to GitHub Security tab
+        if: ${{ !cancelled() && hashFiles(format('{0}/{1}', env.PROJECT, env.SCA_MERGED_SARIF_OUTPUT)) != '' }}
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.31.2
+        with:
+          sarif_file: ${{ env.PROJECT }}/${{ env.SCA_MERGED_SARIF_OUTPUT }}
+          category: ${{ env.SARIF_CATEGORY }}
+
+      - name: Upload SARIF artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.PROJECT }}/*.sarif
+          retention-days: 30
+          if-no-files-found: warn
+
+  # ===== Test case: Rust (generic — no CycloneDX generator wired up) ========
+  sca-rust:
+    name: SCA (test-rust, generic)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      # --- what to scan ---
+      PROJECT: ./test-rust
+      ECOSYSTEM: generic
+
+      # --- gate thresholds (CVSS) ---
+      GATE_FAIL_THRESHOLD: "8.0"
+      GATE_WARN_THRESHOLD: "5.0"
+
+      # --- suppressions ---
+      TRIVY_IGNOREFILE: ${{ github.workspace }}/ci/suppress_trivy.yaml
+      OSV_IGNOREFILE: ${{ github.workspace }}/ci/suppress_osv_scanner.toml
+
+      # --- outputs, relative to PROJECT ---
+      SBOM_PATH: target/bom.json
+      TRIVY_SARIF_OUTPUT: sca-trivy.sarif
+      OSV_SARIF_OUTPUT: sca-osv-scanner.sarif
+      SCA_MERGED_SARIF_OUTPUT: sca-merged.sarif
+
+      # --- must be unique per job ---
+      SARIF_CATEGORY: sca-test-rust
+      ARTIFACT_NAME: sca-report-test-rust
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # renovate: datasource=python-version depName=python
+          python-version: '3.15.1'
+
+      # No Rust toolchain and no dependency cache: `generic` is a Trivy
+      # filesystem scan that reads Cargo.lock directly, nothing is built.
+
+      - name: Install scanners and generate SBOM
+        working-directory: ${{ env.PROJECT }}
+        run: |
+          bash "$GITHUB_WORKSPACE/ci/setup-tools.sh" \
+            --install-tool trivy,osv-scanner \
+            --sbom-ecosystem "$ECOSYSTEM"
+
+      - name: Run SCA scan
+        working-directory: ${{ env.PROJECT }}
+        run: python3 "$GITHUB_WORKSPACE/ci/sca_scan.py"
+
+      # Gated on the SARIF existing, not on the scan passing: a failed gate is
+      # exactly when the findings need publishing.
+      - name: Upload SARIF to GitHub Security tab
+        if: ${{ !cancelled() && hashFiles(format('{0}/{1}', env.PROJECT, env.SCA_MERGED_SARIF_OUTPUT)) != '' }}
+        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.31.2
+        with:
+          sarif_file: ${{ env.PROJECT }}/${{ env.SCA_MERGED_SARIF_OUTPUT }}
+          category: ${{ env.SARIF_CATEGORY }}
+
+      - name: Upload SARIF artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.PROJECT }}/*.sarif
+          retention-days: 30
+          if-no-files-found: warn
