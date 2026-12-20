@@ -1,0 +1,84 @@
+name: OWASP Reusable Security Pipelines - SCA
+description: Builds a CycloneDX SBOM, scans it with Trivy and OSV-Scanner, and applies one CVSS gate.
+author: OWASP Reusable Security Pipelines
+
+inputs:
+  ecosystem:
+    description: How to build the SBOM, maven, npm, golang or generic.
+    required: true
+  project:
+    description: Folder to scan, relative to the repository root.
+    default: .
+  fail-threshold:
+    description: The gate fails at or above this CVSS score.
+    default: "8.0"
+  warn-threshold:
+    description: The gate warns at or above this CVSS score.
+    default: "5.0"
+  trivy-ignorefile:
+    description: Trivy suppression file, relative to the repository root. Empty means no suppressions.
+    default: ""
+  osv-config:
+    description: OSV-Scanner config file with suppressions, relative to the repository root. Empty means no suppressions.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # Inputs reach the shell through env, never written straight into run:,
+    # so a crafted input cannot inject commands.
+    - name: Validate inputs
+      shell: bash
+      env:
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+        PROJECT: ${{ inputs.project }}
+        TRIVY_IGNORE: ${{ inputs.trivy-ignorefile }}
+        OSV_CONFIG: ${{ inputs.osv-config }}
+      run: |
+        case "$ECOSYSTEM" in
+          maven|npm|golang|generic) ;;
+          "") echo "::error::the ecosystem input is required: maven, npm, golang or generic"; exit 1 ;;
+          *) echo "::error::ecosystem must be maven, npm, golang or generic, got '$ECOSYSTEM'"; exit 1 ;;
+        esac
+        if [[ ! -d "$PROJECT" ]]; then
+          echo "::error::project '$PROJECT' not found. Check out the repository first."; exit 1
+        fi
+        for f in "$TRIVY_IGNORE" "$OSV_CONFIG"; do
+          if [[ -n "$f" && ! -f "$f" ]]; then echo "::error::suppression file '$f' not found"; exit 1; fi
+        done
+
+    # The ci/ scripts come from this repository, three levels up from the
+    # action ($GITHUB_ACTION_PATH = .github/actions/sca), not from the caller's
+    # repository. Runs inside project: the SBOM is written there.
+    - name: Install scanners and generate SBOM
+      shell: bash
+      working-directory: ${{ inputs.project }}
+      env:
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+      run: bash "$GITHUB_ACTION_PATH/../../../ci/setup-tools.sh" --install-tool trivy,osv-scanner --sbom-ecosystem "$ECOSYSTEM"
+
+    - name: Run SCA scan
+      shell: bash
+      working-directory: ${{ inputs.project }}
+      env:
+        GATE_FAIL_THRESHOLD: ${{ inputs.fail-threshold }}
+        GATE_WARN_THRESHOLD: ${{ inputs.warn-threshold }}
+        TRIVY_IGNORE: ${{ inputs.trivy-ignorefile }}
+        OSV_CONFIG: ${{ inputs.osv-config }}
+      run: |
+        # No suppression file given: point the scanners at an empty one.
+        export TRIVY_IGNOREFILE="$RUNNER_TEMP/empty.trivyignore"
+        export OSV_IGNOREFILE="$RUNNER_TEMP/empty-osv-scanner.toml"
+        : > "$TRIVY_IGNOREFILE"
+        : > "$OSV_IGNOREFILE"
+        if [[ -n "$TRIVY_IGNORE" ]]; then TRIVY_IGNOREFILE="$GITHUB_WORKSPACE/$TRIVY_IGNORE"; fi
+        if [[ -n "$OSV_CONFIG" ]]; then OSV_IGNOREFILE="$GITHUB_WORKSPACE/$OSV_CONFIG"; fi
+        python3 "$GITHUB_ACTION_PATH/../../../ci/sca_scan.py"
+
+    # Also runs when the gate failed: that is when the findings matter most.
+    - name: Upload SARIF to GitHub Security tab
+      if: ${{ !cancelled() && hashFiles(format('{0}/sca-merged.sarif', inputs.project)) != '' }}
+      uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.31.2
+      with:
+        sarif_file: ${{ inputs.project }}/sca-merged.sarif
+        category: sca-${{ inputs.project }}
