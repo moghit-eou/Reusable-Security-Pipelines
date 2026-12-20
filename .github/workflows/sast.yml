@@ -1,7 +1,7 @@
 name: Static Application Security Testing (SAST)
 
 on:
-  pull_request:
+  # pull_request:   # disabled while testing the composite actions (PR #5), restore before merging
   workflow_dispatch:
   schedule:
     - cron: '0 2 * * 1'
