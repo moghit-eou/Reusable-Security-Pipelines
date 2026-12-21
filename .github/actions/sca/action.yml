@@ -1,0 +1,80 @@
+name: OWASP Reusable Security Pipelines - SCA
+description: Builds a CycloneDX SBOM, scans it with Trivy and OSV-Scanner, and applies one CVSS gate.
+author: OWASP Reusable Security Pipelines
+
+inputs:
+  ecosystem:
+    description: How to build the SBOM, maven, npm, golang or generic.
+    required: true
+  project:
+    description: Folder to scan, relative to the repository root.
+    default: .
+  fail-threshold:
+    description: The gate fails at or above this CVSS score.
+    default: "8.0"
+  warn-threshold:
+    description: The gate warns at or above this CVSS score.
+    default: "5.0"
+  ignore-file:
+    description: TOML file listing findings to ignore, relative to the repository root. Needs Python 3.11 or newer. Empty means none.
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # Inputs reach the shell through env, never written straight into run:,
+    # so a crafted input cannot inject commands.
+    - name: Validate inputs
+      shell: bash
+      env:
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+        PROJECT: ${{ inputs.project }}
+        IGNORE_FILE: ${{ inputs.ignore-file }}
+      run: |
+        case "$ECOSYSTEM" in
+          maven|npm|golang|generic) ;;
+          "") echo "::error::the ecosystem input is required: maven, npm, golang or generic"; exit 1 ;;
+          *) echo "::error::ecosystem must be maven, npm, golang or generic, got '$ECOSYSTEM'"; exit 1 ;;
+        esac
+        if [[ ! -d "$PROJECT" ]]; then
+          echo "::error::project '$PROJECT' not found. Check out the repository first."; exit 1
+        fi
+        if [[ -n "$IGNORE_FILE" && ! -f "$IGNORE_FILE" ]]; then
+          echo "::error::ignore-file '$IGNORE_FILE' not found"; exit 1
+        fi
+
+    # One TOML list in, the two files the scanners read out, in RUNNER_TEMP
+    # (never in the checkout). Before the install, so a bad list fails fast.
+    - name: Build suppression files
+      shell: bash
+      env:
+        IGNORE_FILE: ${{ inputs.ignore-file }}
+      run: python3 "$GITHUB_ACTION_PATH/../../../ci/suppressions.py" "$RUNNER_TEMP/rsp-ignore" "$IGNORE_FILE"
+
+    # The ci/ scripts come from this repository, three levels up from the
+    # action ($GITHUB_ACTION_PATH = .github/actions/sca), not from the caller's
+    # repository. Runs inside project: the SBOM is written there.
+    - name: Install scanners and generate SBOM
+      shell: bash
+      working-directory: ${{ inputs.project }}
+      env:
+        ECOSYSTEM: ${{ inputs.ecosystem }}
+      run: bash "$GITHUB_ACTION_PATH/../../../ci/setup-tools.sh" --install-tool trivy,osv-scanner --sbom-ecosystem "$ECOSYSTEM"
+
+    - name: Run SCA scan
+      shell: bash
+      working-directory: ${{ inputs.project }}
+      env:
+        GATE_FAIL_THRESHOLD: ${{ inputs.fail-threshold }}
+        GATE_WARN_THRESHOLD: ${{ inputs.warn-threshold }}
+        TRIVY_IGNOREFILE: ${{ runner.temp }}/rsp-ignore/trivy.yaml
+        OSV_IGNOREFILE: ${{ runner.temp }}/rsp-ignore/osv-scanner.toml
+      run: python3 "$GITHUB_ACTION_PATH/../../../ci/sca_scan.py"
+
+    # Also runs when the gate failed: that is when the findings matter most.
+    - name: Upload SARIF to GitHub Security tab
+      if: ${{ !cancelled() && hashFiles(format('{0}/sca-merged.sarif', inputs.project)) != '' }}
+      uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.31.2
+      with:
+        sarif_file: ${{ inputs.project }}/sca-merged.sarif
+        category: sca-${{ inputs.project }}
