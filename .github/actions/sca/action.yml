@@ -15,11 +15,8 @@ inputs:
   warn-threshold:
     description: The gate warns at or above this CVSS score.
     default: "5.0"
-  trivy-ignorefile:
-    description: Trivy suppression file, relative to the repository root. Empty means no suppressions.
-    default: ""
-  osv-config:
-    description: OSV-Scanner config file with suppressions, relative to the repository root. Empty means no suppressions.
+  ignore-file:
+    description: TOML file listing findings to ignore, relative to the repository root. Needs Python 3.11 or newer. Empty means none.
     default: ""
 
 runs:
@@ -32,8 +29,7 @@ runs:
       env:
         ECOSYSTEM: ${{ inputs.ecosystem }}
         PROJECT: ${{ inputs.project }}
-        TRIVY_IGNORE: ${{ inputs.trivy-ignorefile }}
-        OSV_CONFIG: ${{ inputs.osv-config }}
+        IGNORE_FILE: ${{ inputs.ignore-file }}
       run: |
         case "$ECOSYSTEM" in
           maven|npm|golang|generic) ;;
@@ -43,9 +39,17 @@ runs:
         if [[ ! -d "$PROJECT" ]]; then
           echo "::error::project '$PROJECT' not found. Check out the repository first."; exit 1
         fi
-        for f in "$TRIVY_IGNORE" "$OSV_CONFIG"; do
-          if [[ -n "$f" && ! -f "$f" ]]; then echo "::error::suppression file '$f' not found"; exit 1; fi
-        done
+        if [[ -n "$IGNORE_FILE" && ! -f "$IGNORE_FILE" ]]; then
+          echo "::error::ignore-file '$IGNORE_FILE' not found"; exit 1
+        fi
+
+    # One TOML list in, the two files the scanners read out, in RUNNER_TEMP
+    # (never in the checkout). Before the install, so a bad list fails fast.
+    - name: Build suppression files
+      shell: bash
+      env:
+        IGNORE_FILE: ${{ inputs.ignore-file }}
+      run: python3 "$GITHUB_ACTION_PATH/../../../ci/suppressions.py" "$RUNNER_TEMP/rsp-ignore" "$IGNORE_FILE"
 
     # The ci/ scripts come from this repository, three levels up from the
     # action ($GITHUB_ACTION_PATH = .github/actions/sca), not from the caller's
@@ -63,17 +67,9 @@ runs:
       env:
         GATE_FAIL_THRESHOLD: ${{ inputs.fail-threshold }}
         GATE_WARN_THRESHOLD: ${{ inputs.warn-threshold }}
-        TRIVY_IGNORE: ${{ inputs.trivy-ignorefile }}
-        OSV_CONFIG: ${{ inputs.osv-config }}
-      run: |
-        # No suppression file given: point the scanners at an empty one.
-        export TRIVY_IGNOREFILE="$RUNNER_TEMP/empty.trivyignore"
-        export OSV_IGNOREFILE="$RUNNER_TEMP/empty-osv-scanner.toml"
-        : > "$TRIVY_IGNOREFILE"
-        : > "$OSV_IGNOREFILE"
-        if [[ -n "$TRIVY_IGNORE" ]]; then TRIVY_IGNOREFILE="$GITHUB_WORKSPACE/$TRIVY_IGNORE"; fi
-        if [[ -n "$OSV_CONFIG" ]]; then OSV_IGNOREFILE="$GITHUB_WORKSPACE/$OSV_CONFIG"; fi
-        python3 "$GITHUB_ACTION_PATH/../../../ci/sca_scan.py"
+        TRIVY_IGNOREFILE: ${{ runner.temp }}/rsp-ignore/trivy.yaml
+        OSV_IGNOREFILE: ${{ runner.temp }}/rsp-ignore/osv-scanner.toml
+      run: python3 "$GITHUB_ACTION_PATH/../../../ci/sca_scan.py"
 
     # Also runs when the gate failed: that is when the findings matter most.
     - name: Upload SARIF to GitHub Security tab
