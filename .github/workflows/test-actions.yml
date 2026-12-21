@@ -26,6 +26,4 @@ jobs:
         with:
           ecosystem: maven
           project: test-maven
-          #Suppress the following vulnerabilities in the test project
-          trivy-ignorefile: ci/suppress_trivy.yaml
-          osv-config: ci/suppress_osv_scanner.toml
+          ignore-file: test-maven/security-ignore.toml
